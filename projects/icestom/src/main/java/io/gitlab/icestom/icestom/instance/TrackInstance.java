@@ -135,6 +135,8 @@ public abstract class TrackInstance extends BoatInstance implements SpawnLocatio
 
             final UUID uuid = player.getUuid();
 
+            onVehicleMove(player, position, onGround);
+
             int tick = ticks.merge(uuid, 1, Integer::sum);
 
             movementBatchQueue.add(new TickLocation(
@@ -225,6 +227,9 @@ public abstract class TrackInstance extends BoatInstance implements SpawnLocatio
             player.sendPacket(writePacket(new OBUContextPacket.Reset()));
         } catch (IOException _) {}
     }
+
+    /** A client vehicle-move packet for a tracked player, before it is queued. Does nothing by default. */
+    protected void onVehicleMove(Player player, Pos position, boolean onGround) {}
 
     protected abstract void handleMovements(List<TickLocation> movements);
     protected abstract boolean shouldTrackPlayer(Player player);

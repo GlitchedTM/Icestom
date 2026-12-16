@@ -11,6 +11,7 @@ import io.gitlab.icestom.icestom.entity.IceStomPlayer;
 import io.gitlab.icestom.icestom.entity.TimetrialLeaderboard;
 import io.gitlab.icestom.icestom.instance.BoatedTrackInstance;
 import io.gitlab.icestom.icestom.instance.SpawnLocation;
+import io.gitlab.icestom.icestom.timetrial.assist.AssistedRuns;
 import io.gitlab.icestom.icestom.timetrial.event.*;
 import io.gitlab.icestom.icestom.timetrial.lap.*;
 import io.gitlab.icestom.icestom.track.PlayerMovement;
@@ -107,6 +108,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
     private final TimetrialLeaderboard leaderboard;
 
+    private final AssistedRuns assistedRuns = new AssistedRuns(this);
+
 
     public TimeTrialingInstance(TrackLibrary.Ticket ticket, Track track) {
         super(ticket, track);
@@ -116,6 +119,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
             endTimeTrial(player.getUuid());
             removeBoat(player);
+            assistedRuns.onLeftBoat(player, TimeTrialRunModeChangedEvent.Reason.LEFT_BOAT);
         });
 
         eventNode().addListener(PlayerGameModeRequestEvent.class, event -> {
@@ -127,6 +131,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
             endTimeTrial(player.getUuid());
             removeBoat(player);
+            assistedRuns.onLeftBoat(player, TimeTrialRunModeChangedEvent.Reason.GAME_MODE);
 
             player.setGameMode(requested);
         });
@@ -140,6 +145,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
             } else if (itemStack == BOAT_ITEM) {
                 BoatCommand.spawnBoat(player);
             } else if (itemStack == PRACTICE_ITEM) {
+                if (assistedRuns.handleCheckpointItem(player, false)) return;
+
                 @Nullable Pos practicePoint = practicePoints.get(player.getUuid());
 
                 endTimeTrial(player.getUuid());
@@ -165,6 +172,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
             } else if (itemStack == BOAT_ITEM) {
                 BoatCommand.spawnBoat(player);
             } else if (itemStack == PRACTICE_ITEM) {
+                if (assistedRuns.handleCheckpointItem(player, true)) return;
+
                 if (practicePoints.containsKey(player.getUuid())) {
                     practicePoints.remove(player.getUuid());
 
@@ -236,6 +245,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
                         .call(new TimeTrialLapTimerEvent(this, lap, player));
             }
         }
+
+        assistedRuns.tick();
     }
 
     private TimedLap startTimedLap(UUID player, @Nullable TickLocation previous, TickLocation location, long tick_delta, int checkpoint) {
@@ -255,6 +266,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         recordings.put(player, recording);
 
         timeTrials.put(player, timedLap);
+        assistedRuns.onLapStarted(player, timedLap);
 
         MinecraftServer.getGlobalEventHandler()
                 .call(new TimeTrialCheckpointAdvancedEvent(this, timedLap, Objects.requireNonNull(getPlayerByUuid(player))));
@@ -357,7 +369,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
                 @Nullable TimedLap lap = getTimedLap(player);
 
                 if (lap == null) {
-                    startTimedLap(player, previous, location, tick_delta, 0);
+                    if (assistedRuns.allowsLap(player)) startTimedLap(player, previous, location, tick_delta, 0);
                 } else {
                     boolean finished = lap.advanceCheckpoint(new Split(
                             location.tick() * 50,
@@ -459,12 +471,22 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         return false;
     }
 
+    public AssistedRuns assistedRuns() {
+        return assistedRuns;
+    }
+
+    @Override
+    protected void onVehicleMove(Player player, Pos position, boolean onGround) {
+        assistedRuns.noteVehicleMove(player, position, onGround);
+    }
+
     public @Nullable TimedLap getTimedLap(UUID player) {
         return timeTrials.get(player);
     }
 
     public void endTimeTrial(UUID player) {
         @Nullable TimedLap timedLap = timeTrials.remove(player);
+        assistedRuns.onLapEnded(player, timedLap);
 
         lastPosition.remove(player);
 
@@ -500,7 +522,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
             boolean is_best_checkpoints = !is_first && result.splits().size() > best.splits().size();
             boolean is_best_time = !is_first && result.splits().size() == best.splits().size() && result.getTime() < best.getTime();
 
-            boolean is_improvement = savesToLeaderboard() && (is_first || is_best_checkpoints || is_best_time);
+            boolean is_improvement = savesToLeaderboard() && !timedLap.isAssisted() && (is_first || is_best_checkpoints || is_best_time);
 
             if (is_improvement) {
 
@@ -604,6 +626,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         super.drop(player);
 
         endTimeTrial(player.getUuid());
+        assistedRuns.clear(player);
 
         player.setGameMode(GameMode.ADVENTURE);
         player.setAllowFlying(false);

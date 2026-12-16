@@ -25,6 +25,9 @@ public class TimedLap implements TimedLapResultSource {
 
     private long recentSplit = 0;
 
+    private boolean assisted;
+    private long pausedMs;
+
     public TimedLap(Track track, @Nullable TimedLapResultSource bestPreviousResult, Split split) {
 
         this.track = track;
@@ -65,6 +68,24 @@ public class TimedLap implements TimedLapResultSource {
         }
 
         return is_last;
+    }
+
+    /** Marks the lap as run with personal checkpoints (All-Jump). An assisted lap is never saved. */
+    public void markAssisted() { assisted = true; }
+
+    public boolean isAssisted() { return assisted; }
+
+    /** Time spent returning to personal checkpoints, which the packet clock does not count. Added to the lap's time. */
+    public void addPausedMs(long ms) { pausedMs += Math.max(0, ms); }
+
+    public long getPausedMs() { return pausedMs; }
+
+    /** Drops every checkpoint after {@code checkpoint}, as if the lap had not got further than that. */
+    public void rewindTo(int checkpoint) {
+        if (checkpoint < 0 || checkpoint >= lastReachedCheckpoint) return;
+        splits.subList(checkpoint + 1, splits.size()).clear();
+        lastReachedCheckpoint = checkpoint;
+        recentSplit = 0;
     }
 
     public long getCurrentTime(long tick) {
