@@ -218,7 +218,13 @@ public class FileSystemSource extends TrackSource {
 
     public static class PolarTrackLoad implements TrackLoad {
 
-        private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+        // Daemon: it only reads worlds in, so an unfinished load may be dropped at shutdown, and a
+        // non-daemon thread would keep the process alive after `stop`.
+        private static final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "polar-track-load");
+            thread.setDaemon(true);
+            return thread;
+        });
 
         private final InputStream inputStream;
         private final long bytes;
