@@ -96,7 +96,8 @@ public final class AssistedRuns {
 
         // Leaving the instance by any route (another track, a lobby, a disconnect) ends the session.
         instance.eventNode().addListener(RemoveEntityFromInstanceEvent.class, event -> {
-            if (event.getEntity() instanceof Player player) clear(player);
+            // A run that is parked goes on while its player watches from elsewhere.
+            if (event.getEntity() instanceof Player player && !instance.isParked(player.getUuid())) clear(player);
         });
     }
 
@@ -273,6 +274,8 @@ public final class AssistedRuns {
 
         long now = System.nanoTime();
         for (Map.Entry<UUID, State> entry : states.entrySet()) {
+            if (instance.isParked(entry.getKey())) continue;
+
             Player player = instance.getPlayerByUuid(entry.getKey());
             if (player == null) {
                 states.remove(entry.getKey());

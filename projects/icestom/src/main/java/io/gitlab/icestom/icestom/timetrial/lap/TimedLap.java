@@ -80,6 +80,9 @@ public class TimedLap implements TimedLapResultSource {
 
     public long getPausedMs() { return pausedMs; }
 
+    /** Counts {@code ms} more of the lap as gone by, for time the packet clock did not see (a run set aside while its player watched). */
+    public void shiftStart(long ms) { msStart -= Math.max(0, ms); }
+
     /** Drops every checkpoint after {@code checkpoint}, as if the lap had not got further than that. */
     public void rewindTo(int checkpoint) {
         if (checkpoint < 0 || checkpoint >= lastReachedCheckpoint) return;
