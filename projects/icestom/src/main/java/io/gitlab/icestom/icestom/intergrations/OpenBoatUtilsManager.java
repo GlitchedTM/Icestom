@@ -34,8 +34,10 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class OpenBoatUtilsManager implements EventHandler<Event> {
 
-    // https://github.com/o7Moon/OpenBoatUtils/wiki/Version-IDs
-    private static final short MIN_OPENBOATUTILS_VERSION = 19;
+    // 22 is the highest minimum any packet in Protocol 0.0.7 declares, and OBU's version table marks 20 as "Reject"
+    // and 21 as "Bugged". Raise it when a Protocol bump declares a higher minimum.
+    // https://github.com/OpenBoatUtils/OpenBoatUtils/blob/main/docs/developers/versions.md
+    private static final short MIN_OPENBOATUTILS_VERSION = 22;
 
     private final PluginMessagePacket join_setting_packet;
     private static final Logger log = LoggerFactory.getLogger(OpenBoatUtilsManager.class);
