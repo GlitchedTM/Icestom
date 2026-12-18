@@ -35,6 +35,7 @@ import net.minestom.server.coordinate.Pos;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.Player;
+import net.minestom.server.event.instance.RemoveEntityFromInstanceEvent;
 import net.minestom.server.event.item.ItemDropEvent;
 import net.minestom.server.event.player.PlayerGameModeRequestEvent;
 import net.minestom.server.event.player.PlayerStartSneakingEvent;
@@ -53,6 +54,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static io.gitlab.icestom.icestom.IceStom.RECORDINGS_PATH;
 import static io.gitlab.icestom.icestom.ui.interfaces.InterfaceManager.getHolder;
@@ -110,12 +113,21 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
     private final AssistedRuns assistedRuns = new AssistedRuns(this);
 
+    // Players who are here only to look: never participants (no run, boat, hotbar or reset). See admitViewer and park.
+    private final Set<UUID> viewers = ConcurrentHashMap.newKeySet();
+    // Runs held for players who are watching from somewhere else, or from here. The run itself stays in the maps above.
+    private final Map<UUID, ParkedRun> parked = new ConcurrentHashMap<>();
 
     public TimeTrialingInstance(TrackLibrary.Ticket ticket, Track track) {
         super(ticket, track);
 
+        eventNode().addListener(RemoveEntityFromInstanceEvent.class, event -> {
+            if (event.getEntity() instanceof Player player) viewers.remove(player.getUuid());
+        });
+
         eventNode().addListener(PlayerStartSneakingEvent.class, event -> {
             final Player player = event.getPlayer();
+            if (viewers.contains(player.getUuid())) return;
 
             endTimeTrial(player.getUuid());
             removeBoat(player);
@@ -124,6 +136,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
         eventNode().addListener(PlayerGameModeRequestEvent.class, event -> {
             final Player player = event.getPlayer();
+            if (viewers.contains(player.getUuid())) return;
             GameMode requested = event.getRequestedGameMode();
 
             if (requested == GameMode.SURVIVAL) requested = GameMode.ADVENTURE;
@@ -139,6 +152,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         eventNode().addListener(PlayerUseItemEvent.class, event -> {
             final Player player = event.getPlayer();
             final ItemStack itemStack = event.getItemStack();
+            if (viewers.contains(player.getUuid())) return;
 
             if (itemStack == RESET_ITEM) {
                 resetPlayer(player);
@@ -166,6 +180,7 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
             final ItemStack itemStack = event.getItemStack();
 
             event.setCancelled(true);
+            if (viewers.contains(player.getUuid())) return;
 
             if (itemStack == RESET_ITEM) {
                 resetPlayer(player);
@@ -210,6 +225,14 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
     }
 
     @Override
+    public CompletableFuture<Boat> createBoat(Player player, Pos pos) {
+        if (viewers.contains(player.getUuid())) {
+            return CompletableFuture.failedFuture(new IllegalStateException("A viewer is given no boat"));
+        }
+        return super.createBoat(player, pos);
+    }
+
+    @Override
     public @Nullable Boat removeBoat(Player player) {
         Boat boat = super.removeBoat(player);
 
@@ -232,12 +255,14 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         super.tick(time);
 
         for (Player player : getPlayers()) {
+            if (viewers.contains(player.getUuid())) continue;
             if (player.getPosition().y() < -64) {
                 resetPlayer(player);
             }
         }
 
         for (Player player : getPlayers()) {
+            if (viewers.contains(player.getUuid())) continue;
             @Nullable TimedLap lap = timeTrials.get(player.getUuid());
 
             if (lap != null) {
@@ -438,6 +463,10 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
     @Override
     public void resetPlayer(Player player) {
+        // A viewer, or a player whose parked run is still being put back, who starts over here is starting a new attempt.
+        if (viewers.contains(player.getUuid()) || parked.containsKey(player.getUuid())) {
+            MinecraftServer.getGlobalEventHandler().call(new TimeTrialEnteringEvent(this, player));
+        }
         endTimeTrial(player.getUuid());
         super.resetPlayer(player);
 
@@ -458,6 +487,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
     }
 
     public void updateLonely(Player player) {
+        if (viewers.contains(player.getUuid())) return; // a viewer keeps the hotbar and view they have
+
         boolean lonely = ((IceStomPlayer) player).preference(LONELY);
 
         player.getInventory().setItemStack(7, lonely ? HIDE_PLAYERS_ITEM : SHOW_PLAYERS_ITEM);
@@ -485,12 +516,16 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
     }
 
     public void endTimeTrial(UUID player) {
+        endTimeTrial(player, getPlayerByUuid(player));
+    }
+
+    /** Ends the player's lap; {@code player_instance} is who it is for, and may be a player who is not in this instance. */
+    private void endTimeTrial(UUID player, @Nullable Player player_instance) {
         @Nullable TimedLap timedLap = timeTrials.remove(player);
         assistedRuns.onLapEnded(player, timedLap);
 
         lastPosition.remove(player);
 
-        final Player player_instance = getPlayerByUuid(player);
         if (player_instance == null) {
             log.error("Unknown player: {}, this is probably bad", player);
             return;
@@ -572,6 +607,8 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
 
     @Override
     public void consume(Player player) {
+        MinecraftServer.getGlobalEventHandler().call(new TimeTrialEnteringEvent(this, player));
+
         super.consume(player);
 
         interfaceHolder.startWatching(player);
@@ -638,6 +675,117 @@ public class TimeTrialingInstance extends BoatedTrackInstance implements SpawnLo
         player.updateViewerRule(null);
 
         interfaceHolder.stopWatching(player);
+    }
+
+    // --- viewers and parked runs -------------------------------------------------------------------------------------
+
+    /** Whether the player is here only to look. A viewer is left out of everything a participant takes part in. */
+    public boolean isViewer(UUID player) {
+        return viewers.contains(player);
+    }
+
+    /** Whether the player's run is set aside here, including while it is being put back (the player may be watching from anywhere, this instance included). */
+    public boolean isParked(UUID player) {
+        return parked.containsKey(player);
+    }
+
+    /**
+     * Brings the player here as a viewer, at {@code at}: no boat, hotbar, reset or run is given to them, and nothing
+     * here counts their movement. The caller owns everything else about them (game mode, who sees them). They stop
+     * being a viewer by leaving, or through {@link #releaseViewer}.
+     */
+    public CompletableFuture<Void> admitViewer(Player player, Pos at) {
+        UUID uuid = player.getUuid();
+        viewers.add(uuid);
+        CompletableFuture<Void> arrived = player.getInstance() == this ? player.teleport(at) : player.setInstance(this, at);
+        return arrived.whenComplete((ignored, error) -> {
+            if (error != null) viewers.remove(uuid);
+        });
+    }
+
+    public void releaseViewer(Player player) {
+        viewers.remove(player.getUuid());
+    }
+
+    /**
+     * Sets the player's run aside, in this instance, without ending it, and makes them a viewer. Their lap, run mode,
+     * personal checkpoint and practice point stay exactly as they are and nothing is saved; only the boat goes, because
+     * its owner will no longer be in it. The player may then stay here or be moved anywhere: leaving does not end
+     * the run. Give the result to {@link #unpark} to continue it, or {@link #endParked} to end it as leaving would.
+     */
+    public ParkedRun park(Player player) {
+        UUID uuid = player.getUuid();
+        boolean riding = getBoat(player) != null;
+        Pos position = player.getVehicle() instanceof Boat boat ? boat.getPosition() : player.getPosition();
+        ParkedRun run = new ParkedRun(position, player.getPosition(), riding, System.nanoTime(), timeTrials.get(uuid));
+
+        parked.put(uuid, run);
+        viewers.add(uuid);
+        removeBoat(player);
+        lastPosition.remove(uuid);
+        return run;
+    }
+
+    /**
+     * Continues a parked run: brings the player back here at the place they left, in a new boat if they were riding,
+     * and adds the time they were away to the lap's clock (the lap counts boat packets, which stop while no boat
+     * is driven). Fails, and does nothing, if the run is no longer parked (ended, or already continued).
+     *
+     * <p>The run stays parked until the boat is mounted (the client has to confirm the teleport first), so that
+     * {@link #endParked} can still end it, and its pending boat, if the player leaves or starts over meanwhile.
+     * Whichever of that and the mount removes the entry first owns what follows: the other does nothing. If the
+     * run is ended meanwhile the returned future may never complete; callers time it out. Call once per park.</p>
+     */
+    public CompletableFuture<Void> unpark(Player player, ParkedRun run) {
+        UUID uuid = player.getUuid();
+        if (!run.equals(parked.get(uuid))) {
+            return CompletableFuture.failedFuture(new IllegalStateException("The run is no longer parked"));
+        }
+
+        CompletableFuture<Void> arrived = player.getInstance() == this
+                ? CompletableFuture.completedFuture(null) : player.setInstance(this, run.position());
+        Pos facing = run.position().withView(run.look().yaw(), run.look().pitch());
+
+        return arrived.thenCompose(ignored -> {
+            if (!run.equals(parked.get(uuid))) {
+                return CompletableFuture.<Void>failedFuture(new IllegalStateException("The run ended while it was being continued"));
+            }
+            viewers.remove(uuid);
+            if (!run.riding()) {
+                player.teleport(facing);
+                continued(uuid, run);
+                return CompletableFuture.<Void>completedFuture(null);
+            }
+            CompletableFuture<Boat> mounted = createBoat(player, run.position());
+            player.teleport(facing); // after createBoat is listening: the boat is mounted when the client confirms this
+            return mounted.handle((boat, error) -> {
+                if (error != null) throw new IllegalStateException("Could not put the player back in a boat", error);
+                continued(uuid, run);
+                return (Void) null;
+            });
+        });
+    }
+
+    /** The run is live again: if it is still the parked one (not ended meanwhile), it is parked no more and its clock catches up. */
+    private void continued(UUID player, ParkedRun run) {
+        if (!parked.remove(player, run)) return;
+        TimedLap lap = run.lap();
+        if (lap != null && timeTrials.get(player) == lap) lap.shiftStart((System.nanoTime() - run.parkedAtNanos()) / 1_000_000L);
+    }
+
+    /**
+     * Ends a parked run as leaving the track would: the lap ends (and is saved if it improves), the run mode goes, and a
+     * boat that {@link #unpark} had begun to put back is removed. Does nothing once the run is live again.
+     */
+    public void endParked(Player player) {
+        UUID uuid = player.getUuid();
+        if (parked.remove(uuid) == null) return;
+
+        viewers.remove(uuid);
+        Boat pending = getBoat(player);
+        if (pending != null) removeBoat(player, pending); // not the one-argument form: that teleports a player who may be elsewhere now
+        endTimeTrial(uuid, player);
+        assistedRuns.clear(player);
     }
 
     private void teleportToSpawn(Player player) {
