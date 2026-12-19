@@ -25,6 +25,9 @@ public class TimeTrialManager {
 
     private final Map<Player, Ticket> ttTickets = new WeakHashMap<>();
 
+    /** The player's newest request. Taken when the request is made, so a load that finishes late cannot win by finishing last. */
+    private final Map<Player, Object> latestRequests = new WeakHashMap<>();
+
     private final Set<TimeTrialingInstance> weakInstances = Collections.newSetFromMap(new WeakHashMap<>());
 
     private final Object lock = new Object();
@@ -92,11 +95,31 @@ public class TimeTrialManager {
         });
     }
 
+    /** Thrown to a request that a newer one (or leaving) replaced before its load finished. Nothing was installed or moved. */
+    public static final class RequestSupersededException extends IllegalStateException {
+        RequestSupersededException(String trackId) {
+            super("The request for " + trackId + " was replaced by a newer one");
+        }
+    }
+
+    /**
+     * An opaque marker of the player's newest request, to compare by identity: read it right after
+     * {@link #requestTimeTrial} and a later holder of the same marker knows nothing newer has been asked since.
+     */
+    public @Nullable Object currentRequest(@NotNull Player player) {
+        synchronized (lock) {
+            return latestRequests.get(player);
+        }
+    }
+
     // can only return tt tickets that a player can actually use (e.g: boatutils is checked)
     public CompletableFuture<Ticket> requestTimeTrial(@NotNull Player player, @NotNull String trackId) {
         MinecraftServer.getGlobalEventHandler().call(new TimeTrialRequestedEvent(player, trackId));
 
+        final Object request = new Object();
         synchronized (lock) {
+            latestRequests.put(player, request);   // from here an older request is stale, whenever its load finishes
+
             Ticket existing = ttTickets.get(player);
             if (existing != null && !existing.burnt && trackId.equals(existing.trackId)) {
                 return CompletableFuture.completedFuture(existing);
@@ -104,6 +127,8 @@ public class TimeTrialManager {
         }
 
         return makeTicket(trackId).thenCompose(ticket -> ticket.trackTicket.getTrackMeta().thenApply(track -> {
+            requireCurrent(player, request, trackId, ticket);
+
             if (!track.getOpenBoatUtilsPackets().isEmpty()
                     && ((IceStomPlayer) player).getOpenBoatUtilsVersion() == null) {
                 throw new IllegalStateException("This track requires OpenBoatUtils");
@@ -113,6 +138,7 @@ public class TimeTrialManager {
             ticket.trackTicket.promote();
 
             synchronized (lock) {
+                requireCurrent(player, request, trackId, ticket);   // again, now that nothing can intervene
                 Ticket previous = ttTickets.get(player);
                 if (previous != null && !previous.burnt && previous.trackId.equals(trackId)) {
                     ticket.burn();
@@ -124,14 +150,25 @@ public class TimeTrialManager {
             return ticket;
         }).whenComplete((t, e) -> {
             if (e != null) {
-                log.warn("Time trial request for {} failed", trackId, e);
+                if (!(e instanceof RequestSupersededException || e.getCause() instanceof RequestSupersededException)) {
+                    log.warn("Time trial request for {} failed", trackId, e);
+                }
                 ticket.burn();
             }
         }));
     }
 
+    private void requireCurrent(Player player, Object request, String trackId, Ticket ticket) {
+        synchronized (lock) {
+            if (latestRequests.get(player) == request) return;
+        }
+        ticket.burn();
+        throw new RequestSupersededException(trackId);
+    }
+
     public void release(Player player) {
         synchronized (lock) {
+            latestRequests.remove(player);
             Ticket t = ttTickets.remove(player);
             if (t != null) t.burn();
         }

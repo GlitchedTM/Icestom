@@ -71,10 +71,12 @@ public class TimeTrialCommand extends Command {
             long loadStart = System.nanoTime();
 
             CompletableFuture<TimeTrialManager.Ticket> ttTicket = timeTrialManager.requestTimeTrial(player, track_id);
+            final Object request = timeTrialManager.currentRequest(player);
 
             boolean cached = ttTicket.isDone();
 
             ttTicket.whenComplete((ticket, throwable) -> {
+                if (timeTrialManager.currentRequest(player) != request) return; // a newer /tt (or leaving) replaced this one
                 if (throwable != null) {
                     MinecraftServer.getGlobalEventHandler().call(new GenericErrorMessageEvent(player, Component.text(throwable.getMessage(), NamedTextColor.RED)));
                     log.warn("failed to tt!", throwable);
@@ -86,8 +88,8 @@ public class TimeTrialCommand extends Command {
                 }
 
                 ticket.instance().thenAccept(instance -> {
-                    // The player left, or asked for another track meanwhile (which burns this ticket): nothing to move.
-                    if (!player.isOnline() || ticket.burnt) return;
+                    // The player left, or made a newer request meanwhile (even one still loading): nothing to move.
+                    if (!player.isOnline() || ticket.burnt || timeTrialManager.currentRequest(player) != request) return;
 
                     long loadEnd = System.nanoTime();
 
