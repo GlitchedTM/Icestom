@@ -86,6 +86,9 @@ public class TimeTrialCommand extends Command {
                 }
 
                 ticket.instance().thenAccept(instance -> {
+                    // The player left, or asked for another track meanwhile (which burns this ticket): nothing to move.
+                    if (!player.isOnline() || ticket.burnt) return;
+
                     long loadEnd = System.nanoTime();
 
                     if (!cached) {

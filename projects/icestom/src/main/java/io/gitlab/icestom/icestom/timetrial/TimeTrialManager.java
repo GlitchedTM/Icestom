@@ -2,6 +2,7 @@ package io.gitlab.icestom.icestom.timetrial;
 
 import io.gitlab.icestom.icestom.IceStom;
 import io.gitlab.icestom.icestom.entity.IceStomPlayer;
+import io.gitlab.icestom.icestom.timetrial.event.TimeTrialRequestedEvent;
 import io.gitlab.icestom.icestom.track.Track;
 import io.gitlab.icestom.icestom.track.library.TrackLibrary;
 import net.minestom.server.MinecraftServer;
@@ -93,6 +94,8 @@ public class TimeTrialManager {
 
     // can only return tt tickets that a player can actually use (e.g: boatutils is checked)
     public CompletableFuture<Ticket> requestTimeTrial(@NotNull Player player, @NotNull String trackId) {
+        MinecraftServer.getGlobalEventHandler().call(new TimeTrialRequestedEvent(player, trackId));
+
         synchronized (lock) {
             Ticket existing = ttTickets.get(player);
             if (existing != null && !existing.burnt && trackId.equals(existing.trackId)) {
